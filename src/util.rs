@@ -153,8 +153,45 @@ pub(crate) fn nat_gcd(x: &BigUint, y: &BigUint) -> BigUint {
     x.gcd(y)
 }
 
+// Verified emitted mpn bitwise kernels (owned x86 emit from CatCrypt-lean,
+// linked by build.rs; provenance in verified_kernels/README.md). Fixed
+// equal-length n-limb, `rp[i] = s1[i] <op> s2[i]`; no carry (bitwise), so the
+// full-precision result is exact after zero-extending the shorter operand.
+extern "C" {
+    fn mpn_and_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
+    fn mpn_ior_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
+    fn mpn_xor_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
+}
+
+/// Elementwise bitwise op of two `BigUint`s via a verified emitted mpn kernel.
+/// The operands are read as little-endian u64 limbs, the shorter zero-extended
+/// to the common length; the kernel writes the n result limbs.
+fn nat_bitwise_via_verified(
+    x: &BigUint,
+    y: &BigUint,
+    kernel: unsafe extern "C" fn(*mut u64, *const u64, *const u64, u64),
+) -> BigUint {
+    let mut xd = x.to_u64_digits();
+    let mut yd = y.to_u64_digits();
+    let n = xd.len().max(yd.len());
+    if n == 0 {
+        return BigUint::zero();
+    }
+    xd.resize(n, 0);
+    yd.resize(n, 0);
+    let mut r = vec![0u64; n];
+    unsafe {
+        kernel(r.as_mut_ptr(), xd.as_ptr(), yd.as_ptr(), n as u64);
+    }
+    let mut bytes = Vec::with_capacity(n * 8);
+    for w in &r {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    BigUint::from_bytes_le(&bytes)
+}
+
 pub(crate) fn nat_xor(x: &BigUint, y: &BigUint) -> BigUint {
-    x ^ y
+    nat_bitwise_via_verified(x, y, mpn_xor_n_loop_owned)
 }
 
 pub(crate) fn nat_shl(x: BigUint, y: BigUint) -> BigUint {
@@ -166,10 +203,10 @@ pub(crate) fn nat_shr(x: BigUint, y: BigUint) -> BigUint {
 }
 
 pub(crate) fn nat_land(x: BigUint, y: BigUint) -> BigUint {
-    x & y
+    nat_bitwise_via_verified(&x, &y, mpn_and_n_loop_owned)
 }
 pub(crate) fn nat_lor(x: BigUint, y: BigUint) -> BigUint {
-    x | y
+    nat_bitwise_via_verified(&x, &y, mpn_ior_n_loop_owned)
 }
 
 pub struct ExprCache<'t> {
@@ -1011,3 +1048,27 @@ struct ExitStatus {
     pp_err: Option<String>
 }
 
+
+#[cfg(test)]
+mod verified_bignum_tests {
+    use super::{nat_land, nat_lor, nat_xor};
+    use num_bigint::RandBigInt;
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
+
+    // The verified emitted mpn kernels bound in `nat_land`/`nat_lor`/`nat_xor`
+    // must agree with `num-bigint`'s native bitwise ops on arbitrary widths.
+    #[test]
+    fn verified_bitwise_matches_num_bigint() {
+        let mut rng = StdRng::seed_from_u64(0x5eed_1234);
+        for _ in 0..20_000 {
+            let nx: u64 = rng.gen_range(0..600);
+            let ny: u64 = rng.gen_range(0..600);
+            let bx = rng.gen_biguint(nx);
+            let by = rng.gen_biguint(ny);
+            assert_eq!(nat_land(bx.clone(), by.clone()), &bx & &by, "land");
+            assert_eq!(nat_lor(bx.clone(), by.clone()), &bx | &by, "lor");
+            assert_eq!(nat_xor(&bx, &by), &bx ^ &by, "xor");
+        }
+    }
+}
