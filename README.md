@@ -1,3 +1,26 @@
+# nanoda_lib with verified bignum kernels
+
+This is a fork of [ammkrn/nanoda_lib](https://github.com/ammkrn/nanoda_lib)
+(Apache-2.0) — an external type checker for Lean 4 — modified so that the
+kernel's `Nat`-literal arithmetic extension computes its **bitwise** operations
+(`Nat.land` / `Nat.lor` / `Nat.xor`) through **formally verified** machine
+kernels instead of `num-bigint`.
+
+The kernels are the owned x86-64 emit of the CatCrypt-lean verified compiler,
+machine-checked against their integer specifications
+(`bignumVal (zipWith <op> a b) = Nat.<op> …`). They live in `verified_kernels/`
+(assembly + provenance), are assembled and linked by `build.rs`, and are called
+from `src/util.rs`. Bitwise operations carry no inter-limb dependency, so the
+fixed equal-length kernel computes the exact full-precision result once the
+shorter operand is zero-extended.
+
+The binding is checked against `num-bigint` on random arbitrary-width inputs and
+the full upstream test suite passes. Remaining `Nat` operations (add/mul/…) still
+use `num-bigint`; binding them requires carry-complete emitted kernels. Upstream
+attribution, license, and behavior are otherwise unchanged.
+
+---
+
 # About
 
 This is an external type checker for the [Lean 4](https://lean-lang.org/) programming language and theorem prover. You can read more about what an external type checker is and why you might want to use one in [this book](https://ammkrn.github.io/type_checking_in_lean4/).
