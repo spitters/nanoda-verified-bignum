@@ -2,12 +2,11 @@ use crate::env::ReducibilityHint;
 use crate::env::{ConstructorData, Declar, DeclarInfo, Env, InductiveData, RecRule, RecursorData};
 use crate::expr::Expr;
 use crate::util::{
-    nat_add, nat_beq, nat_ble, nat_div, nat_mod, nat_sub, nat_gcd, nat_land, nat_lor,
+    nat_add, nat_beq, nat_ble, nat_mul, nat_pow, nat_div, nat_mod, nat_sub, nat_gcd, nat_land, nat_lor,
     nat_xor, nat_shr, nat_shl, ExportFile, ExprPtr, LevelPtr,
     LevelsPtr, NamePtr, TcCache, TcCtx, StringPtr, SortedPair
 };
 use std::error::Error;
-use num_traits::pow::Pow;
 
 use DeltaResult::*;
 use Expr::*;
@@ -340,8 +339,8 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         match op {
             Add => self.ctx.mk_nat_lit_quick(nat_add(arg1, arg2)),
             Sub => self.ctx.mk_nat_lit_quick(nat_sub(arg1, arg2)),
-            Mul => self.ctx.mk_nat_lit_quick(arg1 * arg2),
-            Pow => self.ctx.mk_nat_lit_quick(arg1.pow(arg2)),
+            Mul => self.ctx.mk_nat_lit_quick(nat_mul(arg1, arg2)),
+            Pow => self.ctx.mk_nat_lit_quick(nat_pow(arg1, arg2)),
             Div => self.ctx.mk_nat_lit_quick(nat_div(arg1, arg2)),
             Mod => self.ctx.mk_nat_lit_quick(nat_mod(arg1, arg2)),
             Gcd => self.ctx.mk_nat_lit_quick(nat_gcd(&arg1, &arg2)),

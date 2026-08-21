@@ -14,6 +14,7 @@ links them; `src/util.rs` calls them from the kernel `Nat`-literal extension for
 | `mpn_add_n_loop_owned` | `rp = (s1 + s2) mod 2^(64n)` (carry-out dropped) | same |
 | `mpn_sub_n_loop_owned` | `rp = (s1 - s2) mod 2^(64n)` (borrow dropped) | same |
 | `mpn_cmp_loop_owned` | returns `1` / `0` / `-1` for `s1` `>` / `=` / `<` `s2` | `(s1, s2, n) -> i64` |
+| `mpn_mul_basecase_rt_owned` | `rp[0..un+vn) = up[0..un) * vp[0..vn)` (full product) | `(rp, up, vp, un, vn)`; `rp` holds `un+vn+1` words zeroed on entry |
 
 Bitwise ops carry no inter-limb dependency, so the fixed equal-length kernel is
 exact once the shorter operand is zero-extended. The add/sub kernels write the

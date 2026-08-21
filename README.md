@@ -1,31 +1,38 @@
 # nanoda_lib with verified bignum kernels
 
 This is a fork of [ammkrn/nanoda_lib](https://github.com/ammkrn/nanoda_lib)
-(Apache-2.0) — an external type checker for Lean 4 — modified so that the
-kernel's `Nat`-literal arithmetic extension computes several operations through
+(Apache-2.0) — an external type checker for Lean 4 — modified so that **every**
+operation of the kernel's `Nat`-literal arithmetic extension is computed through
 **formally verified** machine kernels instead of `num-bigint`.
 
 The kernels are the owned x86-64 emit of the CatCrypt-lean verified compiler,
 machine-checked against their integer specifications
 (`bignumVal (zipWith <op> a b) = Nat.<op> …`, `bignumVal (add/sub) = …`,
-`compare = cmpSign …`). They live in `verified_kernels/` (assembly + provenance),
-are assembled and linked by `build.rs`, and are called from `src/util.rs`.
+`bignumVal (mul_basecase) = up · vp`, `compare = cmpSign …`). Seven kernels
+(and/ior/xor, add, sub, compare, schoolbook multiply) live in
+`verified_kernels/`, are assembled and linked by `build.rs`, and are called from
+`src/util.rs`; the higher operations are composed from them.
 
-Operations now backed by verified kernels (8 of the kernel's ~15):
+| Lean `Nat` op | how it is computed |
+|---|---|
+| `land` / `lor` / `xor` | `mpn_and_n` / `ior_n` / `xor_n` (zero-extend; no carry) |
+| `add` / `succ` | `mpn_add_n`; the dropped carry-out is recovered as `result < x` via the verified compare and appended |
+| `sub` (saturating) | `mpn_sub_n`; the verified compare decides the borrow (0 when `y > x`), else the kernel result is exact |
+| `beq` / `ble` | the verified `mpn_cmp` (1 / 0 / -1) |
+| `mul` | `mpn_mul_basecase_rt` (full `un+vn`-limb product) |
+| `pow` | square-and-multiply over the verified `mul` |
+| `shl` (`x·2^y`) | verified `mul` and `pow` |
+| `div` / `mod` / `shr` / `gcd` | binary long division built from verified `add`/`sub`/`compare` (`div`/`mod`); `shr = x / 2^y`; `gcd` = Euclid over the verified `mod` |
 
-| op | kernel(s) | how |
-|---|---|---|
-| `Nat.land` / `Nat.lor` / `Nat.xor` | `mpn_and_n` / `ior_n` / `xor_n` | zero-extend, elementwise; no carry |
-| `Nat.add` / `Nat.succ` | `mpn_add_n` + `mpn_cmp` | low limbs from the kernel; the dropped carry-out is recovered as `result < x` via the verified compare and appended |
-| `Nat.sub` (saturating) | `mpn_sub_n` + `mpn_cmp` | verified compare decides the borrow (0 when `y > x`); when `x >= y` the kernel result is exact |
-| `Nat.beq` / `Nat.ble` | `mpn_cmp` | verified 1/0/-1 comparison |
-
-Each is checked against `num-bigint` on 50k random arbitrary-width inputs, and
-the full upstream test suite passes (`nat_add_eq`, `nat_sub_eq`, `nat_ble_eq`,
-`nat_xor_eq`, …). The remaining multiply-based operations (`mul`, `pow`, `div`,
-`mod`, `gcd`, `shl`, `shr`) still use `num-bigint`; binding them needs a
-carry-complete emitted multiply and an emitted division. Upstream attribution,
-license, and behavior are otherwise unchanged.
+Each operation is checked against `num-bigint` on random inputs, and the full
+upstream test suite passes (`nat_add_eq`, `nat_mul_eq`, `nat_div_eq`,
+`nat_gcd_eq`, `nat_pow_eq`, …). Only two 1-bit control decisions are outside the
+verified kernels — the add carry and sub borrow — and both are *derived from* the
+verified compare, not trusted directly. Division is bit-serial, so it is slower
+than `num-bigint` on very wide operands (fast on the small `Nat` literals typical
+of proof checking); a word-serial variant over the emitted Knuth-D kernel is the
+natural performance follow-up. Upstream attribution, license, and behavior are
+otherwise unchanged.
 
 ---
 

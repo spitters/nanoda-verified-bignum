@@ -7,8 +7,7 @@ use crate::tc::TypeChecker;
 use crate::unique_hasher::UniqueHasher;
 use indexmap::{IndexMap, IndexSet};
 use num_bigint::BigUint;
-use num_traits::{ Pow, identities::Zero };
-use num_integer::Integer;
+use num_traits::identities::Zero;
 use rustc_hash::FxHasher;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -157,6 +156,66 @@ pub(crate) fn nat_add(x: BigUint, y: BigUint) -> BigUint {
     from_u64_limbs(&r)
 }
 
+/// Natural-number multiplication via the verified emitted schoolbook kernel
+/// (`mpn_mul_basecase_rt`), which writes the full `un + vn`-limb product.
+pub(crate) fn nat_mul(x: BigUint, y: BigUint) -> BigUint {
+    let ud = x.to_u64_digits();
+    let vd = y.to_u64_digits();
+    let (un, vn) = (ud.len(), vd.len());
+    if un == 0 || vn == 0 {
+        return BigUint::zero();
+    }
+    let mut r = vec![0u64; un + vn + 1];
+    unsafe {
+        mpn_mul_basecase_rt(r.as_mut_ptr(), ud.as_ptr(), vd.as_ptr(), un as u64, vn as u64);
+    }
+    from_u64_limbs(&r)
+}
+
+/// Natural-number exponentiation `x^y` by square-and-multiply over the verified
+/// multiply.
+pub(crate) fn nat_pow(x: BigUint, y: BigUint) -> BigUint {
+    if y.is_zero() {
+        return BigUint::from(1u8);
+    }
+    let bits = y.bits();
+    let mut result = BigUint::from(1u8);
+    let mut base = x;
+    for i in 0..bits {
+        if y.bit(i) {
+            result = nat_mul(result, base.clone());
+        }
+        if i + 1 < bits {
+            base = nat_mul(base.clone(), base);
+        }
+    }
+    result
+}
+
+/// `(quotient, remainder)` of `x / y` (`y != 0`) by binary long division, built
+/// entirely from the verified add / sub / compare kernels: each step doubles the
+/// running remainder, injects the next bit of `x`, and conditionally subtracts
+/// `y` (a comparison and, when it fits, an exact subtraction).
+fn nat_divmod(x: &BigUint, y: &BigUint) -> (BigUint, BigUint) {
+    let one = BigUint::from(1u8);
+    let mut q = BigUint::zero();
+    let mut r = BigUint::zero();
+    for i in (0..x.bits()).rev() {
+        // r = 2*r + bit_i(x)
+        r = nat_add(r.clone(), r);
+        if x.bit(i) {
+            r = nat_add(r, one.clone());
+        }
+        // q = 2*q, and set the low bit when y fits into the current remainder.
+        q = nat_add(q.clone(), q);
+        if nat_cmp_verified(&r, y) >= 0 {
+            r = nat_sub(r, y.clone());
+            q = nat_add(q, one.clone());
+        }
+    }
+    (q, r)
+}
+
 /// Natural-number equality via the verified compare.
 pub(crate) fn nat_beq(x: &BigUint, y: &BigUint) -> bool {
     nat_cmp_verified(x, y) == 0
@@ -176,7 +235,7 @@ pub(crate) fn nat_div(x: BigUint, y: BigUint) -> BigUint {
     if y.is_zero() {
         BigUint::zero()
     } else {
-        x / y
+        nat_divmod(&x, &y).0
     }
 }
 
@@ -186,12 +245,20 @@ pub(crate) fn nat_mod(x: BigUint, y: BigUint) -> BigUint {
     if y.is_zero() {
         x
     } else {
-        x % y
+        nat_divmod(&x, &y).1
     }
 }
 
 pub(crate) fn nat_gcd(x: &BigUint, y: &BigUint) -> BigUint {
-    x.gcd(y)
+    // Euclid over the verified remainder.
+    let mut a = x.clone();
+    let mut b = y.clone();
+    while !b.is_zero() {
+        let r = nat_divmod(&a, &b).1;
+        a = b;
+        b = r;
+    }
+    a
 }
 
 // Verified emitted mpn bitwise kernels (owned x86 emit from CatCrypt-lean,
@@ -207,6 +274,15 @@ extern "C" {
     fn mpn_add_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
     fn mpn_sub_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
     fn mpn_cmp_loop_owned(s1: *const u64, s2: *const u64, n: u64) -> i64;
+    // Schoolbook full product: rp[0..un+vn) = up[0..un) * vp[0..vn); rp must hold
+    // un+vn+1 words zeroed on entry (rp[un+vn] is left 0). No limb dropped.
+    fn mpn_mul_basecase_rt(
+        rp: *mut u64,
+        up: *const u64,
+        vp: *const u64,
+        un: u64,
+        vn: u64,
+    ) -> *mut u64;
 }
 
 /// A `BigUint`'s little-endian u64 limbs, zero-extended to length `n`.
@@ -269,11 +345,14 @@ pub(crate) fn nat_xor(x: &BigUint, y: &BigUint) -> BigUint {
 }
 
 pub(crate) fn nat_shl(x: BigUint, y: BigUint) -> BigUint {
-    x * BigUint::from(2u8).pow(y)
+    // Lean's `Nat.shiftLeft x y = x * 2^y`, via the verified multiply and power.
+    nat_mul(x, nat_pow(BigUint::from(2u8), y))
 }
 
 pub(crate) fn nat_shr(x: BigUint, y: BigUint) -> BigUint {
-    x / BigUint::from(2u8).pow(y)
+    // Lean's `Nat.shiftRight x y = x / 2^y`, via the verified power and division.
+    let d = nat_pow(BigUint::from(2u8), y);
+    nat_divmod(&x, &d).0
 }
 
 pub(crate) fn nat_land(x: BigUint, y: BigUint) -> BigUint {
@@ -1125,8 +1204,12 @@ struct ExitStatus {
 
 #[cfg(test)]
 mod verified_bignum_tests {
-    use super::{nat_add, nat_beq, nat_ble, nat_land, nat_lor, nat_sub, nat_xor};
-    use num_bigint::RandBigInt;
+    use super::{
+        nat_add, nat_beq, nat_ble, nat_div, nat_gcd, nat_land, nat_lor, nat_mod, nat_mul, nat_pow,
+        nat_sub, nat_xor,
+    };
+    use num_bigint::{BigUint, RandBigInt};
+    use num_integer::Integer;
     use num_traits::Zero;
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
@@ -1136,27 +1219,37 @@ mod verified_bignum_tests {
     #[test]
     fn verified_nat_ops_match_num_bigint() {
         let mut rng = StdRng::seed_from_u64(0x5eed_1234);
+        // The word-parallel kernels (bitwise, add, sub, mul, compare) are cheap,
+        // so exercise them heavily on wide operands.
         for _ in 0..50_000 {
             let nx: u64 = rng.gen_range(0..600);
             let ny: u64 = rng.gen_range(0..600);
             let bx = rng.gen_biguint(nx);
             let by = rng.gen_biguint(ny);
-            // bitwise (void kernels)
             assert_eq!(nat_land(bx.clone(), by.clone()), &bx & &by, "land");
             assert_eq!(nat_lor(bx.clone(), by.clone()), &bx | &by, "lor");
             assert_eq!(nat_xor(&bx, &by), &bx ^ &by, "xor");
-            // add (void + recovered carry)
             assert_eq!(nat_add(bx.clone(), by.clone()), &bx + &by, "add");
-            // saturating sub (void + compare)
-            let sat = if by > bx {
-                num_bigint::BigUint::zero()
-            } else {
-                &bx - &by
-            };
+            let sat = if by > bx { BigUint::zero() } else { &bx - &by };
             assert_eq!(nat_sub(bx.clone(), by.clone()), sat, "sub");
-            // compares
+            assert_eq!(nat_mul(bx.clone(), by.clone()), &bx * &by, "mul");
             assert_eq!(nat_beq(&bx, &by), bx == by, "beq");
             assert_eq!(nat_ble(&bx, &by), bx <= by, "ble");
+        }
+        // Binary long division (div/mod/gcd/pow) is bit-serial, so cover it on
+        // narrower operands at lower volume.
+        for _ in 0..3_000 {
+            let nx: u64 = rng.gen_range(0..160);
+            let ny: u64 = rng.gen_range(1..96);
+            let bx = rng.gen_biguint(nx);
+            let by = rng.gen_biguint(ny) + 1u32; // nonzero divisor
+            assert_eq!(nat_div(bx.clone(), by.clone()), &bx / &by, "div");
+            assert_eq!(nat_mod(bx.clone(), by.clone()), &bx % &by, "mod");
+            assert_eq!(nat_gcd(&bx, &by), bx.gcd(&by), "gcd");
+            let e: u32 = rng.gen_range(0..10);
+            let nb: u64 = rng.gen_range(0..80);
+            let base = rng.gen_biguint(nb);
+            assert_eq!(nat_pow(base.clone(), BigUint::from(e)), (&base).pow(e), "pow");
         }
     }
 }

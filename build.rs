@@ -14,6 +14,7 @@ fn main() {
         "mpn_add_n_loop_owned",
         "mpn_sub_n_loop_owned",
         "mpn_cmp_loop_owned",
+        "mpn_mul_basecase_rt_owned",
     ];
     let mut objs = Vec::new();
     for k in kernels {
