@@ -11,7 +11,12 @@ links them; `src/util.rs` calls them from the kernel `Nat`-literal extension for
 | `mpn_and_n_loop_owned` | `rp[i] = s1[i] & s2[i]` | `(rp, s1, s2, n)`, u64 limbs |
 | `mpn_ior_n_loop_owned` | `rp[i] = s1[i] \| s2[i]` | same |
 | `mpn_xor_n_loop_owned` | `rp[i] = s1[i] ^ s2[i]` | same |
+| `mpn_add_n_loop_owned` | `rp = (s1 + s2) mod 2^(64n)` (carry-out dropped) | same |
+| `mpn_sub_n_loop_owned` | `rp = (s1 - s2) mod 2^(64n)` (borrow dropped) | same |
+| `mpn_cmp_loop_owned` | returns `1` / `0` / `-1` for `s1` `>` / `=` / `<` `s2` | `(s1, s2, n) -> i64` |
 
-Bitwise ops carry no inter-limb dependency, so the fixed equal-length kernel
-computes the exact full-precision result once the shorter operand is
-zero-extended. Source: `SSProve-lean/bench/integration/gen_com/`.
+Bitwise ops carry no inter-limb dependency, so the fixed equal-length kernel is
+exact once the shorter operand is zero-extended. The add/sub kernels write the
+low `n` result limbs and drop the carry/borrow; `src/util.rs` recovers it from
+the verified compare (add: carry iff `result < s1`; saturating sub: `0` iff
+`s1 < s2`, else exact). Source: `SSProve-lean/bench/integration/gen_com/`.

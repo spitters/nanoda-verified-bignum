@@ -2,8 +2,8 @@ use crate::env::ReducibilityHint;
 use crate::env::{ConstructorData, Declar, DeclarInfo, Env, InductiveData, RecRule, RecursorData};
 use crate::expr::Expr;
 use crate::util::{
-    nat_div, nat_mod, nat_sub, nat_gcd, nat_land, nat_lor, 
-    nat_xor, nat_shr, nat_shl, ExportFile, ExprPtr, LevelPtr, 
+    nat_add, nat_beq, nat_ble, nat_div, nat_mod, nat_sub, nat_gcd, nat_land, nat_lor,
+    nat_xor, nat_shr, nat_shl, ExportFile, ExprPtr, LevelPtr,
     LevelsPtr, NamePtr, TcCache, TcCtx, StringPtr, SortedPair
 };
 use std::error::Error;
@@ -338,7 +338,7 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
         let (x, y) = (self.whnf(x), self.whnf(y));
         let (arg1, arg2) = (self.ctx.get_bignum_from_expr(x)?, self.ctx.get_bignum_from_expr(y)?);
         match op {
-            Add => self.ctx.mk_nat_lit_quick(arg1 + arg2),
+            Add => self.ctx.mk_nat_lit_quick(nat_add(arg1, arg2)),
             Sub => self.ctx.mk_nat_lit_quick(nat_sub(arg1, arg2)),
             Mul => self.ctx.mk_nat_lit_quick(arg1 * arg2),
             Pow => self.ctx.mk_nat_lit_quick(arg1.pow(arg2)),
@@ -350,8 +350,8 @@ impl<'x, 't: 'x, 'p: 't> TypeChecker<'x, 't, 'p> {
             XOr => self.ctx.mk_nat_lit_quick(nat_xor(&arg1, &arg2)),
             Shl => self.ctx.mk_nat_lit_quick(nat_shl(arg1, arg2)),
             Shr => self.ctx.mk_nat_lit_quick(nat_shr(arg1, arg2)),
-            Beq => self.ctx.bool_to_expr(arg1 == arg2),
-            Ble => self.ctx.bool_to_expr(arg1 <= arg2),
+            Beq => self.ctx.bool_to_expr(nat_beq(&arg1, &arg2)),
+            Ble => self.ctx.bool_to_expr(nat_ble(&arg1, &arg2)),
         }
     }
     

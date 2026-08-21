@@ -1,5 +1,5 @@
 //! Implementation of Lean expressions
-use crate::util::{BigUintPtr, ExprPtr, FxHashMap, LevelPtr, LevelsPtr, NamePtr, StringPtr, TcCtx};
+use crate::util::{nat_add, BigUintPtr, ExprPtr, FxHashMap, LevelPtr, LevelsPtr, NamePtr, StringPtr, TcCtx};
 use num_bigint::BigUint;
 use num_traits::identities::Zero;
 use Expr::*;
@@ -596,9 +596,10 @@ impl<'t, 'p: 't> TcCtx<'t, 'p> {
 
     pub(crate) fn get_bignum_succ_from_expr(&mut self, e: ExprPtr<'t>) -> Option<ExprPtr<'t>> {
         if let NatLit { ptr, .. } = self.read_expr(e) {
-            self.mk_nat_lit_quick(self.read_bignum(ptr)? + 1usize)
+            let v = self.read_bignum(ptr)?.clone();
+            self.mk_nat_lit_quick(nat_add(v, BigUint::from(1u8)))
         } else if Some(e) == self.c_nat_zero() {
-            self.mk_nat_lit_quick(BigUint::zero() + 1usize)
+            self.mk_nat_lit_quick(nat_add(BigUint::zero(), BigUint::from(1u8)))
         } else {
             None
         }

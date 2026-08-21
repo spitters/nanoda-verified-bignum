@@ -119,11 +119,52 @@ macro_rules! hash64 {
 /// This is different from the subtraction defined for `BigUint` in that we saturate
 /// at zero if y > x
 pub(crate) fn nat_sub(x: BigUint, y: BigUint) -> BigUint {
-    if y > x {
-        BigUint::zero()
-    } else {
-        x - y
+    // Saturating (Lean semantics): 0 when y > x. The verified compare decides
+    // the borrow; when x >= y the equal-length sub kernel is exact (no borrow).
+    if nat_cmp_verified(&x, &y) < 0 {
+        return BigUint::zero();
     }
+    let n = x.to_u64_digits().len().max(y.to_u64_digits().len());
+    if n == 0 {
+        return BigUint::zero();
+    }
+    let xe = limbs_ext(&x, n);
+    let ye = limbs_ext(&y, n);
+    let mut r = vec![0u64; n];
+    unsafe {
+        mpn_sub_n_loop_owned(r.as_mut_ptr(), xe.as_ptr(), ye.as_ptr(), n as u64);
+    }
+    from_u64_limbs(&r)
+}
+
+/// Natural-number addition via the verified emitted mpn add kernel. The kernel
+/// writes the low `n` limbs; the dropped carry-out is recovered as
+/// `result < x` (via the verified compare) and appended as the top limb.
+pub(crate) fn nat_add(x: BigUint, y: BigUint) -> BigUint {
+    let n = x.to_u64_digits().len().max(y.to_u64_digits().len());
+    if n == 0 {
+        return BigUint::zero();
+    }
+    let xe = limbs_ext(&x, n);
+    let ye = limbs_ext(&y, n);
+    let mut r = vec![0u64; n + 1];
+    unsafe {
+        mpn_add_n_loop_owned(r.as_mut_ptr(), xe.as_ptr(), ye.as_ptr(), n as u64);
+    }
+    // carry-out iff the n-limb result wrapped below x.
+    let carry = unsafe { mpn_cmp_loop_owned(r.as_ptr(), xe.as_ptr(), n as u64) } < 0;
+    r[n] = carry as u64;
+    from_u64_limbs(&r)
+}
+
+/// Natural-number equality via the verified compare.
+pub(crate) fn nat_beq(x: &BigUint, y: &BigUint) -> bool {
+    nat_cmp_verified(x, y) == 0
+}
+
+/// Natural-number `<=` via the verified compare.
+pub(crate) fn nat_ble(x: &BigUint, y: &BigUint) -> bool {
+    nat_cmp_verified(x, y) <= 0
 }
 
 /// The implementation of natural number division used in the kernel extension
@@ -161,6 +202,39 @@ extern "C" {
     fn mpn_and_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
     fn mpn_ior_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
     fn mpn_xor_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
+    // Equal-length add/sub write the low n result limbs (the carry/borrow is
+    // dropped) and the compare returns 1 / 0 / -1 for s1 >/=/< s2.
+    fn mpn_add_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
+    fn mpn_sub_n_loop_owned(rp: *mut u64, s1: *const u64, s2: *const u64, n: u64);
+    fn mpn_cmp_loop_owned(s1: *const u64, s2: *const u64, n: u64) -> i64;
+}
+
+/// A `BigUint`'s little-endian u64 limbs, zero-extended to length `n`.
+fn limbs_ext(x: &BigUint, n: usize) -> Vec<u64> {
+    let mut d = x.to_u64_digits();
+    d.resize(n, 0);
+    d
+}
+
+/// Rebuild a `BigUint` from little-endian u64 limbs.
+fn from_u64_limbs(r: &[u64]) -> BigUint {
+    let mut bytes = Vec::with_capacity(r.len() * 8);
+    for w in r {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    BigUint::from_bytes_le(&bytes)
+}
+
+/// Verified unsigned comparison via the emitted mpn compare kernel: `1` if
+/// `x > y`, `0` if equal, `-1` if `x < y`.
+fn nat_cmp_verified(x: &BigUint, y: &BigUint) -> i64 {
+    let n = x.to_u64_digits().len().max(y.to_u64_digits().len());
+    if n == 0 {
+        return 0;
+    }
+    let xe = limbs_ext(x, n);
+    let ye = limbs_ext(y, n);
+    unsafe { mpn_cmp_loop_owned(xe.as_ptr(), ye.as_ptr(), n as u64) }
 }
 
 /// Elementwise bitwise op of two `BigUint`s via a verified emitted mpn kernel.
@@ -1051,24 +1125,38 @@ struct ExitStatus {
 
 #[cfg(test)]
 mod verified_bignum_tests {
-    use super::{nat_land, nat_lor, nat_xor};
+    use super::{nat_add, nat_beq, nat_ble, nat_land, nat_lor, nat_sub, nat_xor};
     use num_bigint::RandBigInt;
+    use num_traits::Zero;
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
 
-    // The verified emitted mpn kernels bound in `nat_land`/`nat_lor`/`nat_xor`
-    // must agree with `num-bigint`'s native bitwise ops on arbitrary widths.
+    // Every kernel-backed `nat_*` op must agree with `num-bigint` (with Lean's
+    // saturating-sub semantics) on random arbitrary-width inputs.
     #[test]
-    fn verified_bitwise_matches_num_bigint() {
+    fn verified_nat_ops_match_num_bigint() {
         let mut rng = StdRng::seed_from_u64(0x5eed_1234);
-        for _ in 0..20_000 {
+        for _ in 0..50_000 {
             let nx: u64 = rng.gen_range(0..600);
             let ny: u64 = rng.gen_range(0..600);
             let bx = rng.gen_biguint(nx);
             let by = rng.gen_biguint(ny);
+            // bitwise (void kernels)
             assert_eq!(nat_land(bx.clone(), by.clone()), &bx & &by, "land");
             assert_eq!(nat_lor(bx.clone(), by.clone()), &bx | &by, "lor");
             assert_eq!(nat_xor(&bx, &by), &bx ^ &by, "xor");
+            // add (void + recovered carry)
+            assert_eq!(nat_add(bx.clone(), by.clone()), &bx + &by, "add");
+            // saturating sub (void + compare)
+            let sat = if by > bx {
+                num_bigint::BigUint::zero()
+            } else {
+                &bx - &by
+            };
+            assert_eq!(nat_sub(bx.clone(), by.clone()), sat, "sub");
+            // compares
+            assert_eq!(nat_beq(&bx, &by), bx == by, "beq");
+            assert_eq!(nat_ble(&bx, &by), bx <= by, "ble");
         }
     }
 }

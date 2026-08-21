@@ -2,22 +2,30 @@
 
 This is a fork of [ammkrn/nanoda_lib](https://github.com/ammkrn/nanoda_lib)
 (Apache-2.0) — an external type checker for Lean 4 — modified so that the
-kernel's `Nat`-literal arithmetic extension computes its **bitwise** operations
-(`Nat.land` / `Nat.lor` / `Nat.xor`) through **formally verified** machine
-kernels instead of `num-bigint`.
+kernel's `Nat`-literal arithmetic extension computes several operations through
+**formally verified** machine kernels instead of `num-bigint`.
 
 The kernels are the owned x86-64 emit of the CatCrypt-lean verified compiler,
 machine-checked against their integer specifications
-(`bignumVal (zipWith <op> a b) = Nat.<op> …`). They live in `verified_kernels/`
-(assembly + provenance), are assembled and linked by `build.rs`, and are called
-from `src/util.rs`. Bitwise operations carry no inter-limb dependency, so the
-fixed equal-length kernel computes the exact full-precision result once the
-shorter operand is zero-extended.
+(`bignumVal (zipWith <op> a b) = Nat.<op> …`, `bignumVal (add/sub) = …`,
+`compare = cmpSign …`). They live in `verified_kernels/` (assembly + provenance),
+are assembled and linked by `build.rs`, and are called from `src/util.rs`.
 
-The binding is checked against `num-bigint` on random arbitrary-width inputs and
-the full upstream test suite passes. Remaining `Nat` operations (add/mul/…) still
-use `num-bigint`; binding them requires carry-complete emitted kernels. Upstream
-attribution, license, and behavior are otherwise unchanged.
+Operations now backed by verified kernels (8 of the kernel's ~15):
+
+| op | kernel(s) | how |
+|---|---|---|
+| `Nat.land` / `Nat.lor` / `Nat.xor` | `mpn_and_n` / `ior_n` / `xor_n` | zero-extend, elementwise; no carry |
+| `Nat.add` / `Nat.succ` | `mpn_add_n` + `mpn_cmp` | low limbs from the kernel; the dropped carry-out is recovered as `result < x` via the verified compare and appended |
+| `Nat.sub` (saturating) | `mpn_sub_n` + `mpn_cmp` | verified compare decides the borrow (0 when `y > x`); when `x >= y` the kernel result is exact |
+| `Nat.beq` / `Nat.ble` | `mpn_cmp` | verified 1/0/-1 comparison |
+
+Each is checked against `num-bigint` on 50k random arbitrary-width inputs, and
+the full upstream test suite passes (`nat_add_eq`, `nat_sub_eq`, `nat_ble_eq`,
+`nat_xor_eq`, …). The remaining multiply-based operations (`mul`, `pow`, `div`,
+`mod`, `gcd`, `shl`, `shr`) still use `num-bigint`; binding them needs a
+carry-complete emitted multiply and an emitted division. Upstream attribution,
+license, and behavior are otherwise unchanged.
 
 ---
 

@@ -7,7 +7,14 @@ use std::process::Command;
 
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let kernels = ["mpn_and_n_loop_owned", "mpn_ior_n_loop_owned", "mpn_xor_n_loop_owned"];
+    let kernels = [
+        "mpn_and_n_loop_owned",
+        "mpn_ior_n_loop_owned",
+        "mpn_xor_n_loop_owned",
+        "mpn_add_n_loop_owned",
+        "mpn_sub_n_loop_owned",
+        "mpn_cmp_loop_owned",
+    ];
     let mut objs = Vec::new();
     for k in kernels {
         let src = format!("verified_kernels/{}.s", k);
